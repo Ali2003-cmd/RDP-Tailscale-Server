@@ -1,0 +1,63 @@
+name: RDP-Tailscale-Server
+
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360 
+
+    steps:
+      - name: Configure Core RDP Settings
+        shell: powershell
+        run: |
+          # تمكين سطح المكتب البعيد وتعديل إعدادات الأمان للاتصال
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
+          
+          # إعداد جدار الحماية
+          netsh advfirewall firewall set rule group="remote desktop" new enable=Yes
+          netsh advfirewall firewall add rule name="RDP-Port" dir=in action=allow protocol=TCP localport=3389
+
+      - name: Create RDP User
+        shell: powershell
+        run: |
+          $password = "P@ssw0rd123!" # يمكنك تغيير كلمة السر هنا أو جعلها عشوائية
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name "RDPUser" -Password $securePass -FullName "Remote User" -Description "RDP Account"
+          Add-LocalGroupMember -Group "Administrators" -Member "RDPUser"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDPUser"
+          
+          Add-Content -Path $env:GITHUB_ENV -Value "RDP_PASS=$password"
+
+      - name: Install & Setup Tailscale
+        shell: powershell
+        run: |
+          # تحميل وتثبيت Tailscale (النسخة المستقرة)
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "tailscale.msi"
+          Start-Process msiexec.exe -ArgumentList "/i tailscale.msi /quiet /norestart" -Wait
+          
+          # تشغيل Tailscale باستخدام مفتاح المصادقة
+          # تأكد من إضافة TAILSCALE_AUTH_KEY في Settings -> Secrets
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-win
+          
+          # استخراج عنوان IP الخاص بـ Tailscale
+          $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          Add-Content -Path $env:GITHUB_ENV -Value "TS_IP=$tsIP"
+
+      - name: Connection Details & Keep Alive
+        shell: powershell
+        run: |
+          Write-Host "=========================================="
+          Write-Host "RDP Server is Ready!"
+          Write-Host "Address: $env:TS_IP"
+          Write-Host "Username: RDPUser"
+          Write-Host "Password: $env:RDP_PASS"
+          Write-Host "=========================================="
+          
+          # حلقة تكرار لإبقاء السيرفر يعمل حتى انتهاء الوقت
+          while ($true) {
+              Write-Host "Runner is active... $(Get-Date)"
+              Start-Sleep -Seconds 300
+          }
